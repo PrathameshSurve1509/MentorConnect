@@ -1,0 +1,36 @@
+# Java and Spring Boot
+target/
+*.class
+*.jar
+*.log
+
+# Next.js
+node_modules/
+.next/
+out/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+application-local.properties
+*.pem
+*.key
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+
+# Deployment
+.vercel/

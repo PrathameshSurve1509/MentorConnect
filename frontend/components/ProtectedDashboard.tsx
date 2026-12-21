@@ -2,16 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 
-type Role = "MENTOR" | "STUDENT";
+import { useAuth } from "../hooks/useAuth";
+import { apiGet, ApiError } from "../lib/api";
+import type { UserRole } from "../lib/auth";
 
-interface User {
-  id: number;
-  name: string;
-  email: string;
-  role: Role;
-}
+// ================= TYPES =================
+
+type Role = UserRole;
 
 interface MentorProfile {
   id: number;
@@ -40,17 +38,43 @@ interface StudentProfile {
   updatedAt: string;
 }
 
+interface ConnectionStats {
+  connectedStudents?: number;
+  connectedMentors?: number;
+  pendingRequests?: number;
+}
+
+interface SessionStats {
+  upcomingSessions: number;
+  completedSessions: number;
+  pendingSessions: number;
+}
+
 interface DashboardProps {
   requiredRole: Role;
 }
+
+// ================= DASHBOARD COMPONENT =================
 
 export default function ProtectedDashboard({
   requiredRole,
 }: DashboardProps) {
 
-  const router = useRouter();
+  // ================= CENTRALIZED AUTHENTICATION =================
 
-  const [user, setUser] = useState<User | null>(null);
+  const {
+    user,
+    loading: authLoading,
+    authenticated,
+    logout: handleLogout,
+  } = useAuth({
+    required: true,
+    requiredRole,
+  });
+
+  const userId = user?.id ?? null;
+
+  // ================= PROFILE STATE =================
 
   const [mentorProfile, setMentorProfile] =
     useState<MentorProfile | null>(null);
@@ -58,9 +82,18 @@ export default function ProtectedDashboard({
   const [studentProfile, setStudentProfile] =
     useState<StudentProfile | null>(null);
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [profileError, setProfileError] = useState("");
+  // ================= LOADING AND ERRORS =================
+
+  const [dataLoading, setDataLoading] =
+    useState(true);
+
+  const [error, setError] =
+    useState("");
+
+  const [profileError, setProfileError] =
+    useState("");
+
+  // ================= CONNECTION STATISTICS =================
 
   const [connectedCount, setConnectedCount] =
     useState<number | null>(null);
@@ -68,225 +101,217 @@ export default function ProtectedDashboard({
   const [pendingRequests, setPendingRequests] =
     useState<number | null>(null);
 
-  const [statsError, setStatsError] = useState("");
+  const [statsError, setStatsError] =
+    useState("");
 
-  // ================= AUTHENTICATION =================
+  // ================= SESSION STATISTICS =================
+
+  const [sessionStats, setSessionStats] =
+    useState<SessionStats | null>(null);
+
+  const [sessionStatsError, setSessionStatsError] =
+    useState("");
+
+  // ================= ACCOUNT VERIFICATION =================
+
+  const [verifiedAccount, setVerifiedAccount] =
+    useState<string | null>(null);
+
+  const accountKey =
+    userId === null
+      ? null
+      : `${requiredRole}:${userId}`;
+
+  const loading =
+    authLoading ||
+    dataLoading ||
+    (
+      authenticated &&
+      verifiedAccount !== accountKey &&
+      !error
+    );
+
+  // ================= LOAD DASHBOARD DATA =================
 
   useEffect(() => {
 
+    if (authLoading) return;
+
+    if (!authenticated || userId === null) {
+
+      const resetTimer = window.setTimeout(() => {
+
+        setVerifiedAccount(null);
+
+        setDataLoading(false);
+
+      }, 0);
+
+      return () => window.clearTimeout(resetTimer);
+
+    }
+
     const controller = new AbortController();
 
-    const verifyUser = async () => {
+    const options = {
+      signal: controller.signal,
+    };
 
-      setLoading(true);
+    const rolePath = requiredRole.toLowerCase();
+
+    function isAborted() {
+      return controller.signal.aborted;
+    }
+
+    // ================= ACCESS ERROR HANDLING =================
+
+    function handleAccessError(err: unknown) {
+
+      if (
+        err instanceof ApiError &&
+        err.status === 401
+      ) {
+
+        handleLogout();
+
+        return true;
+
+      }
+
+      if (
+        err instanceof ApiError &&
+        err.status === 403
+      ) {
+
+        setError(
+          "You do not have permission to access this dashboard."
+        );
+
+        return true;
+
+      }
+
+      return false;
+
+    }
+
+    // ================= FETCH DASHBOARD =================
+
+    async function loadDashboard() {
+
+      setDataLoading(true);
+
+      setVerifiedAccount(null);
+
       setError("");
       setProfileError("");
       setStatsError("");
+      setSessionStatsError("");
 
-      setUser(null);
       setMentorProfile(null);
       setStudentProfile(null);
       setConnectedCount(null);
       setPendingRequests(null);
-
-      const token = sessionStorage.getItem("token");
-      const storedUser = sessionStorage.getItem("user");
-
-      if (!token || !storedUser) {
-        router.replace("/login");
-        return;
-      }
-
-      const redirectToLogin = () => {
-
-        sessionStorage.removeItem("token");
-        sessionStorage.removeItem("user");
-
-        router.replace("/login");
-
-      };
+      setSessionStats(null);
 
       try {
 
-        const parsedUser: User = JSON.parse(storedUser);
+        // ================= VERIFY BACKEND ACCESS =================
 
-        const endpoint =
-          requiredRole === "MENTOR"
-            ? "/api/mentor/test"
-            : "/api/student/test";
-
-        const response = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL}${endpoint}`,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-            cache: "no-store",
-            signal: controller.signal,
-          }
+        const verification = await apiGet<{
+          userId: number | string;
+        }>(
+          `/api/${rolePath}/test`,
+          options
         );
 
-        if (controller.signal.aborted) return;
-
-        if (response.status === 401) {
-          redirectToLogin();
-          return;
-        }
-
-        if (response.status === 403) {
-          router.replace("/login");
-          return;
-        }
-
-        if (!response.ok) {
-          setError("Unable to verify your account.");
-          return;
-        }
-
-        const data = await response.json();
+        if (isAborted()) return;
 
         if (
-          parsedUser.role !== requiredRole ||
-          String(parsedUser.id) !== String(data.userId)
+          String(verification.userId) !==
+          String(userId)
         ) {
-          redirectToLogin();
+
+          handleLogout();
+
           return;
+
         }
 
-        // ================= MENTOR PROFILE =================
+        // ================= LOAD PROFILE =================
 
-        if (requiredRole === "MENTOR") {
+        try {
 
-          try {
+          if (requiredRole === "MENTOR") {
 
-            const profileResponse = await fetch(
-              `${process.env.NEXT_PUBLIC_API_URL}/api/mentor/profile`,
-              {
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                },
-                cache: "no-store",
-                signal: controller.signal,
-              }
-            );
-
-            if (controller.signal.aborted) return;
-
-            if (profileResponse.status === 401) {
-              redirectToLogin();
-              return;
-            }
-
-            if (profileResponse.status === 403) {
-              router.replace("/login");
-              return;
-            }
-
-            if (profileResponse.ok) {
-
-              const profileData: MentorProfile =
-                await profileResponse.json();
-
-              if (
-                String(profileData.userId) !==
-                String(parsedUser.id)
-              ) {
-                setError("Profile ownership verification failed.");
-                return;
-              }
-
-              if (!controller.signal.aborted) {
-                setMentorProfile(profileData);
-              }
-
-            } else if (profileResponse.status === 404) {
-
-              setMentorProfile(null);
-
-            } else {
-
-              setProfileError(
-                "Unable to load mentor profile."
+            const profile =
+              await apiGet<MentorProfile>(
+                "/api/mentor/profile",
+                options
               );
 
+            if (isAborted()) return;
+
+            if (
+              String(profile.userId) !==
+              String(userId)
+            ) {
+
+              setError(
+                "Profile ownership verification failed."
+              );
+
+              return;
+
             }
 
-          } catch {
+            setMentorProfile(profile);
 
-            if (controller.signal.aborted) return;
+          } else {
 
-            setProfileError(
-              "Unable to load mentor profile."
-            );
+            const profile =
+              await apiGet<StudentProfile>(
+                "/api/student/profile",
+                options
+              );
+
+            if (isAborted()) return;
+
+            if (
+              String(profile.userId) !==
+              String(userId)
+            ) {
+
+              setError(
+                "Profile ownership verification failed."
+              );
+
+              return;
+
+            }
+
+            setStudentProfile(profile);
 
           }
 
-        }
+        } catch (err) {
 
-        // ================= STUDENT PROFILE =================
+          if (isAborted()) return;
 
-        if (requiredRole === "STUDENT") {
+          if (handleAccessError(err)) return;
 
-          try {
+          if (
+            err instanceof ApiError &&
+            err.status === 404
+          ) {
 
-            const profileResponse = await fetch(
-              `${process.env.NEXT_PUBLIC_API_URL}/api/student/profile`,
-              {
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                },
-                cache: "no-store",
-                signal: controller.signal,
-              }
-            );
+            setMentorProfile(null);
+            setStudentProfile(null);
 
-            if (controller.signal.aborted) return;
-
-            if (profileResponse.status === 401) {
-              redirectToLogin();
-              return;
-            }
-
-            if (profileResponse.status === 403) {
-              router.replace("/login");
-              return;
-            }
-
-            if (profileResponse.ok) {
-
-              const profileData: StudentProfile =
-                await profileResponse.json();
-
-              if (
-                String(profileData.userId) !==
-                String(parsedUser.id)
-              ) {
-                setError("Profile ownership verification failed.");
-                return;
-              }
-
-              if (!controller.signal.aborted) {
-                setStudentProfile(profileData);
-              }
-
-            } else if (profileResponse.status === 404) {
-
-              setStudentProfile(null);
-
-            } else {
-
-              setProfileError(
-                "Unable to load student profile."
-              );
-
-            }
-
-          } catch {
-
-            if (controller.signal.aborted) return;
+          } else {
 
             setProfileError(
-              "Unable to load student profile."
+              "Unable to load your profile."
             );
 
           }
@@ -295,68 +320,39 @@ export default function ProtectedDashboard({
 
         // ================= CONNECTION STATISTICS =================
 
-        if (controller.signal.aborted) return;
-
         try {
 
-          const statsEndpoint =
-            requiredRole === "MENTOR"
-              ? "/api/mentor/connections/stats"
-              : "/api/student/connections/stats";
+          const stats =
+            await apiGet<ConnectionStats>(
+              `/api/${rolePath}/connections/stats`,
+              options
+            );
 
-          const statsResponse = await fetch(
-            `${process.env.NEXT_PUBLIC_API_URL}${statsEndpoint}`,
-            {
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-              cache: "no-store",
-              signal: controller.signal,
-            }
-          );
+          if (isAborted()) return;
 
-          if (controller.signal.aborted) return;
+          if (requiredRole === "MENTOR") {
 
-          if (statsResponse.status === 401) {
-            redirectToLogin();
-            return;
-          }
+            setConnectedCount(
+              stats.connectedStudents ?? null
+            );
 
-          if (statsResponse.status === 403) {
-            router.replace("/login");
-            return;
-          }
-
-          if (statsResponse.ok) {
-
-            const stats = await statsResponse.json();
-
-            if (!controller.signal.aborted) {
-
-              if (requiredRole === "MENTOR") {
-
-                setConnectedCount(stats.connectedStudents);
-                setPendingRequests(stats.pendingRequests);
-
-              } else {
-
-                setConnectedCount(stats.connectedMentors);
-
-              }
-
-            }
+            setPendingRequests(
+              stats.pendingRequests ?? null
+            );
 
           } else {
 
-            setStatsError(
-              "Unable to load connection statistics."
+            setConnectedCount(
+              stats.connectedMentors ?? null
             );
 
           }
 
-        } catch {
+        } catch (err) {
 
-          if (controller.signal.aborted) return;
+          if (isAborted()) return;
+
+          if (handleAccessError(err)) return;
 
           setStatsError(
             "Unable to load connection statistics."
@@ -364,42 +360,87 @@ export default function ProtectedDashboard({
 
         }
 
-        if (!controller.signal.aborted) {
-          setUser(parsedUser);
+        // ================= SESSION STATISTICS =================
+
+        try {
+
+          const stats =
+            await apiGet<SessionStats>(
+              `/api/${rolePath}/sessions/stats`,
+              options
+            );
+
+          if (isAborted()) return;
+
+          setSessionStats(stats);
+
+        } catch (err) {
+
+          if (isAborted()) return;
+
+          if (handleAccessError(err)) return;
+
+          setSessionStatsError(
+            "Unable to load session statistics."
+          );
+
         }
 
-      } catch {
+        // ================= ACCOUNT VERIFIED =================
 
-        if (!controller.signal.aborted) {
-          setError("Unable to connect to the backend.");
+        if (!isAborted()) {
+
+          setVerifiedAccount(
+            `${requiredRole}:${userId}`
+          );
+
         }
+
+      } catch (err) {
+
+        if (isAborted()) return;
+
+        if (handleAccessError(err)) return;
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load dashboard."
+        );
 
       } finally {
 
-        if (!controller.signal.aborted) {
-          setLoading(false);
+        if (!isAborted()) {
+
+          setDataLoading(false);
+
         }
 
       }
 
+    }
+
+    const loadTimer = window.setTimeout(() => {
+
+      void loadDashboard();
+
+    }, 0);
+
+    return () => {
+
+      window.clearTimeout(loadTimer);
+
+      controller.abort();
+
     };
 
-    verifyUser();
-
-    return () => controller.abort();
-
-  }, [router, requiredRole]);
-
-  // ================= LOGOUT =================
-
-  const handleLogout = () => {
-
-    sessionStorage.removeItem("token");
-    sessionStorage.removeItem("user");
-
-    router.replace("/login");
-
-  };
+  }, [
+    authLoading,
+    authenticated,
+    userId,
+    requiredRole,
+    handleLogout,
+  ]);
 
   // ================= LOADING SCREEN =================
 
@@ -409,9 +450,17 @@ export default function ProtectedDashboard({
 
       <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
 
-        <p className="text-indigo-400">
-          Loading your dashboard...
-        </p>
+        <div className="text-center">
+
+          <div className="w-12 h-12 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+
+          <p className="text-indigo-400">
+
+            Loading your dashboard...
+
+          </p>
+
+        </div>
 
       </main>
 
@@ -425,17 +474,22 @@ export default function ProtectedDashboard({
 
     return (
 
-      <main className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-4">
+      <main className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-4 p-6">
 
-        <p className="text-red-400">
+        <p className="text-red-400 text-center">
+
           {error}
+
         </p>
 
         <button
+          type="button"
           onClick={handleLogout}
-          className="bg-indigo-600 px-5 py-2 rounded-lg"
+          className="bg-indigo-600 hover:bg-indigo-700 px-5 py-2 rounded-lg"
         >
+
           Back to Login
+
         </button>
 
       </main>
@@ -444,11 +498,19 @@ export default function ProtectedDashboard({
 
   }
 
-  if (!user) {
+  // ================= AUTHENTICATION GUARD =================
+
+  if (
+    !authenticated || !user ||
+    user.role !== requiredRole ||
+    verifiedAccount !== accountKey
+  ) {
+
     return null;
+
   }
 
-  // Generate profile initials
+  // ================= PROFILE INITIALS =================
 
   const initials = user.name
     .trim()
@@ -457,6 +519,8 @@ export default function ProtectedDashboard({
     .slice(0, 2)
     .join("")
     .toUpperCase();
+
+  // ================= MAIN DASHBOARD =================
 
   return (
 
@@ -467,14 +531,19 @@ export default function ProtectedDashboard({
       <nav className="border-b border-slate-800 bg-slate-900 px-6 py-4 flex items-center justify-between">
 
         <h1 className="text-2xl font-bold text-indigo-400">
+
           MentorConnect
+
         </h1>
 
         <button
+          type="button"
           onClick={handleLogout}
           className="bg-red-600 hover:bg-red-700 px-5 py-2 rounded-lg transition cursor-pointer"
         >
+
           Logout
+
         </button>
 
       </nav>
@@ -484,7 +553,9 @@ export default function ProtectedDashboard({
       <section className="max-w-6xl mx-auto px-6 py-10">
 
         <h2 className="text-3xl font-bold">
+
           Welcome, {user.name}!
+
         </h2>
 
         <p className="text-slate-400 mt-2">
@@ -499,7 +570,7 @@ export default function ProtectedDashboard({
 
         <div className="flex flex-wrap gap-3 mt-6 mb-6">
 
-          {/* Student Buttons */}
+          {/* ================= STUDENT BUTTONS ================= */}
 
           {requiredRole === "STUDENT" && (
 
@@ -509,21 +580,43 @@ export default function ProtectedDashboard({
                 href="/student/mentors"
                 className="bg-indigo-600 hover:bg-indigo-700 px-6 py-3 rounded-xl font-semibold transition"
               >
+
                 Find Mentors
+
               </Link>
 
               <Link
                 href="/student/connections"
                 className="bg-slate-800 hover:bg-slate-700 px-6 py-3 rounded-xl font-semibold transition"
               >
+
                 My Mentors
+
+              </Link>
+
+              <Link
+                href="/student/sessions/book"
+                className="bg-indigo-600 hover:bg-indigo-700 px-6 py-3 rounded-xl font-semibold transition"
+              >
+
+                Book Session
+
+              </Link>
+
+              <Link
+                href="/student/sessions"
+                className="bg-slate-800 hover:bg-slate-700 px-6 py-3 rounded-xl font-semibold transition"
+              >
+
+                My Sessions
+
               </Link>
 
             </>
 
           )}
 
-          {/* Mentor Buttons */}
+          {/* ================= MENTOR BUTTONS ================= */}
 
           {requiredRole === "MENTOR" && (
 
@@ -540,7 +633,9 @@ export default function ProtectedDashboard({
                   pendingRequests > 0 && (
 
                     <span className="bg-red-500 text-white px-2 py-1 rounded-full text-xs">
+
                       {pendingRequests}
+
                     </span>
 
                   )}
@@ -551,7 +646,18 @@ export default function ProtectedDashboard({
                 href="/mentor/connections"
                 className="bg-slate-800 hover:bg-slate-700 px-6 py-3 rounded-xl font-semibold transition"
               >
+
                 My Students
+
+              </Link>
+
+              <Link
+                href="/mentor/sessions"
+                className="bg-indigo-600 hover:bg-indigo-700 px-6 py-3 rounded-xl font-semibold transition"
+              >
+
+                Manage Sessions
+
               </Link>
 
             </>
@@ -567,8 +673,12 @@ export default function ProtectedDashboard({
           <div className="flex items-center justify-between mb-6">
 
             <h3 className="text-xl font-semibold">
+
               Your Profile
+
             </h3>
+
+            {/* MENTOR PROFILE BUTTON */}
 
             {requiredRole === "MENTOR" && (
 
@@ -586,6 +696,8 @@ export default function ProtectedDashboard({
               </Link>
 
             )}
+
+            {/* STUDENT PROFILE BUTTON */}
 
             {requiredRole === "STUDENT" && (
 
@@ -606,7 +718,7 @@ export default function ProtectedDashboard({
 
           </div>
 
-          {/* Profile Avatar and Name */}
+          {/* ================= PROFILE AVATAR ================= */}
 
           <div className="flex items-center gap-5 mb-6">
 
@@ -619,7 +731,9 @@ export default function ProtectedDashboard({
             <div>
 
               <h3 className="text-2xl font-bold">
+
                 {user.name}
+
               </h3>
 
               {mentorProfile && (
@@ -627,11 +741,15 @@ export default function ProtectedDashboard({
                 <>
 
                   <p className="text-indigo-400 mt-1">
+
                     {mentorProfile.designation}
+
                   </p>
 
                   <p className="text-slate-400 text-sm mt-1">
+
                     {mentorProfile.company || "Independent"}
+
                   </p>
 
                 </>
@@ -642,14 +760,16 @@ export default function ProtectedDashboard({
 
           </div>
 
-          {/* Basic Account Information */}
+          {/* ================= BASIC ACCOUNT INFORMATION ================= */}
 
           <div className="space-y-3">
 
             <p>
 
               <span className="text-slate-400">
+
                 User ID:{" "}
+
               </span>
 
               {user.id}
@@ -659,7 +779,9 @@ export default function ProtectedDashboard({
             <p className="break-all">
 
               <span className="text-slate-400">
+
                 Email:{" "}
+
               </span>
 
               {user.email}
@@ -669,11 +791,15 @@ export default function ProtectedDashboard({
             <p>
 
               <span className="text-slate-400">
+
                 Role:{" "}
+
               </span>
 
               <span className="bg-indigo-500/20 text-indigo-400 px-3 py-1 rounded-full text-sm">
+
                 {user.role}
+
               </span>
 
             </p>
@@ -686,12 +812,14 @@ export default function ProtectedDashboard({
 
             <div className="border-t border-slate-800 mt-6 pt-6 space-y-6">
 
-              {/* Availability */}
+              {/* AVAILABILITY */}
 
               <div>
 
                 <h4 className="text-slate-400 text-sm mb-2">
+
                   Availability
+
                 </h4>
 
                 <span
@@ -718,26 +846,32 @@ export default function ProtectedDashboard({
 
               </div>
 
-              {/* Professional Bio */}
+              {/* PROFESSIONAL BIO */}
 
               <div>
 
                 <h4 className="text-lg font-semibold mb-2">
+
                   About Me
+
                 </h4>
 
                 <p className="text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+
                   {mentorProfile.bio}
+
                 </p>
 
               </div>
 
-              {/* Skills */}
+              {/* MENTOR SKILLS */}
 
               <div>
 
                 <h4 className="text-lg font-semibold mb-3">
+
                   Skills
+
                 </h4>
 
                 <div className="flex flex-wrap gap-2">
@@ -752,7 +886,9 @@ export default function ProtectedDashboard({
                         key={`${skill}-${index}`}
                         className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 px-4 py-2 rounded-lg text-sm break-all"
                       >
+
                         {skill}
+
                       </span>
 
                     ))}
@@ -761,14 +897,18 @@ export default function ProtectedDashboard({
 
               </div>
 
-              {/* Professional Details */}
+              {/* PROFESSIONAL DETAILS */}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+
+                {/* EXPERIENCE */}
 
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
 
                   <p className="text-slate-400 text-sm">
+
                     Experience
+
                   </p>
 
                   <p className="text-xl font-bold mt-2">
@@ -783,26 +923,38 @@ export default function ProtectedDashboard({
 
                 </div>
 
+                {/* DESIGNATION */}
+
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
 
                   <p className="text-slate-400 text-sm">
+
                     Designation
+
                   </p>
 
                   <p className="text-lg font-semibold mt-2 break-words">
+
                     {mentorProfile.designation}
+
                   </p>
 
                 </div>
 
+                {/* COMPANY */}
+
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
 
                   <p className="text-slate-400 text-sm">
+
                     Company
+
                   </p>
 
                   <p className="text-lg font-semibold mt-2 break-words">
+
                     {mentorProfile.company || "Not specified"}
+
                   </p>
 
                 </div>
@@ -819,26 +971,32 @@ export default function ProtectedDashboard({
 
             <div className="border-t border-slate-800 mt-6 pt-6 space-y-6">
 
-              {/* Student Bio */}
+              {/* STUDENT BIO */}
 
               <div>
 
                 <h4 className="text-lg font-semibold mb-2">
+
                   About Me
+
                 </h4>
 
                 <p className="text-slate-300 whitespace-pre-wrap break-words">
+
                   {studentProfile.bio}
+
                 </p>
 
               </div>
 
-              {/* Technical Skills */}
+              {/* TECHNICAL SKILLS */}
 
               <div>
 
                 <h4 className="text-lg font-semibold mb-3">
+
                   Technical Skills
+
                 </h4>
 
                 <div className="flex flex-wrap gap-2">
@@ -853,7 +1011,9 @@ export default function ProtectedDashboard({
                         key={`${skill}-${index}`}
                         className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 px-4 py-2 rounded-lg text-sm break-all"
                       >
+
                         {skill}
+
                       </span>
 
                     ))}
@@ -863,53 +1023,71 @@ export default function ProtectedDashboard({
                 {!studentProfile.skills?.trim() && (
 
                   <p className="text-slate-400 text-sm">
+
                     No skills added yet.
+
                   </p>
 
                 )}
 
               </div>
 
-              {/* Education and Experience Level */}
+              {/* EDUCATION AND EXPERIENCE LEVEL */}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+                {/* EDUCATION */}
 
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
 
                   <p className="text-slate-400 text-sm">
+
                     Education
+
                   </p>
 
                   <p className="text-xl font-semibold mt-2 break-words">
+
                     {studentProfile.education}
+
                   </p>
 
                 </div>
 
+                {/* EXPERIENCE LEVEL */}
+
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
 
                   <p className="text-slate-400 text-sm">
+
                     Experience Level
+
                   </p>
 
                   <p className="text-xl font-semibold mt-2 text-indigo-400">
+
                     {studentProfile.experienceLevel}
+
                   </p>
 
                 </div>
 
               </div>
 
-              {/* Learning Goals */}
+              {/* LEARNING GOALS */}
 
               <div>
 
                 <h4 className="text-lg font-semibold mb-2">
+
                   Learning Goals
+
                 </h4>
 
                 <p className="text-slate-300 whitespace-pre-wrap break-words">
+
                   {studentProfile.learningGoals}
+
                 </p>
 
               </div>
@@ -927,18 +1105,24 @@ export default function ProtectedDashboard({
               <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl p-5 mt-6">
 
                 <h4 className="font-semibold text-indigo-300">
+
                   Complete Your Student Profile
+
                 </h4>
 
                 <p className="text-slate-400 text-sm mt-2">
+
                   Add your skills, education and learning goals.
+
                 </p>
 
                 <Link
                   href="/student/profile"
                   className="inline-block bg-indigo-600 hover:bg-indigo-700 px-5 py-2 rounded-lg mt-4 text-sm"
                 >
+
                   Complete Profile
+
                 </Link>
 
               </div>
@@ -949,10 +1133,15 @@ export default function ProtectedDashboard({
 
           {profileError && (
 
-            <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 mt-6">
+            <div
+              role="alert"
+              className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 mt-6"
+            >
 
               <p className="text-red-400">
+
                 {profileError}
+
               </p>
 
             </div>
@@ -968,19 +1157,25 @@ export default function ProtectedDashboard({
               <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl p-5 mt-6">
 
                 <h4 className="font-semibold text-indigo-300">
+
                   Complete Your Mentor Profile
+
                 </h4>
 
                 <p className="text-slate-400 text-sm mt-2">
+
                   Add your professional information, skills
                   and experience so students can discover you.
+
                 </p>
 
                 <Link
                   href="/mentor/profile"
                   className="inline-block bg-indigo-600 hover:bg-indigo-700 px-5 py-2 rounded-lg mt-4 text-sm"
                 >
+
                   Complete Profile
+
                 </Link>
 
               </div>
@@ -989,15 +1184,35 @@ export default function ProtectedDashboard({
 
         </div>
 
-        {/* ================= STATISTICS ERROR ================= */}
+        {/* ================= CONNECTION STATISTICS ERROR ================= */}
 
         {statsError && (
 
-          <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 mt-6">
+          <div
+            role="alert"
+            className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 mt-6"
+          >
 
             <p className="text-red-400 text-sm">
+
               {statsError}
+
             </p>
+
+          </div>
+
+        )}
+
+        {/* ================= SESSION STATISTICS ERROR ================= */}
+
+        {sessionStatsError && (
+
+          <div
+            role="alert"
+            className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 mt-6 text-red-400 text-sm"
+          >
+
+            {sessionStatsError}
 
           </div>
 
@@ -1008,12 +1223,12 @@ export default function ProtectedDashboard({
         <div
           className={`grid grid-cols-1 md:grid-cols-2 gap-5 mt-8 ${
             requiredRole === "MENTOR"
-              ? "lg:grid-cols-4"
-              : "lg:grid-cols-3"
+              ? "lg:grid-cols-5"
+              : "lg:grid-cols-4"
           }`}
         >
 
-          {/* Connected Mentors / Students */}
+          {/* CONNECTED MENTORS / STUDENTS */}
 
           <Link
             href={
@@ -1039,12 +1254,14 @@ export default function ProtectedDashboard({
             </p>
 
             <p className="text-indigo-400 text-sm mt-3">
+
               View Connections
+
             </p>
 
           </Link>
 
-          {/* Pending Requests - Mentor Only */}
+          {/* PENDING REQUESTS - MENTOR ONLY */}
 
           {requiredRole === "MENTOR" && (
 
@@ -1054,7 +1271,9 @@ export default function ProtectedDashboard({
             >
 
               <h3 className="text-slate-400">
+
                 Pending Requests
+
               </h3>
 
               <p className="text-3xl font-bold text-yellow-400 mt-3">
@@ -1064,40 +1283,66 @@ export default function ProtectedDashboard({
               </p>
 
               <p className="text-indigo-400 text-sm mt-3">
+
                 View Requests
+
               </p>
 
             </Link>
 
           )}
 
-          {/* Upcoming Sessions */}
+          {/* ================= SESSION STATISTICS ================= */}
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6">
+          {([
+            [
+              "Pending Sessions",
+              sessionStats?.pendingSessions,
+              "text-yellow-400",
+            ],
+            [
+              "Upcoming Sessions",
+              sessionStats?.upcomingSessions,
+              "text-green-400",
+            ],
+            [
+              "Completed Sessions",
+              sessionStats?.completedSessions,
+              "text-blue-400",
+            ],
+          ] as const).map(([label, count, color]) => (
 
-            <h3 className="text-slate-400">
-              Upcoming Sessions
-            </h3>
+            <Link
+              key={label}
+              href={
+                requiredRole === "MENTOR"
+                  ? "/mentor/sessions"
+                  : "/student/sessions"
+              }
+              className="bg-slate-900 border border-slate-800 hover:border-indigo-500 rounded-xl p-6 transition"
+            >
 
-            <p className="text-3xl font-bold mt-3">
-              0
-            </p>
+              <h3 className="text-slate-400">
 
-          </div>
+                {label}
 
-          {/* Completed Sessions */}
+              </h3>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6">
+              <p className={`text-3xl font-bold mt-3 ${color}`}>
 
-            <h3 className="text-slate-400">
-              Completed Sessions
-            </h3>
+                {count ?? "—"}
 
-            <p className="text-3xl font-bold mt-3">
-              0
-            </p>
+              </p>
 
-          </div>
+              <p className="text-indigo-400 text-sm mt-3">
+
+                View Sessions
+
+              </p>
+
+            </Link>
+
+          ))}
 
         </div>
 

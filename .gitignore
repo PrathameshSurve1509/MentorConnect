@@ -1,10 +1,16 @@
-# Java and Spring Boot
+# ================= JAVA AND SPRING BOOT =================
+
 target/
 *.class
 *.jar
+*.war
 *.log
 
-# Next.js
+# Preserve Maven wrapper JAR if present
+!**/.mvn/wrapper/maven-wrapper.jar
+
+# ================= NEXT.JS =================
+
 node_modules/
 .next/
 out/
@@ -12,25 +18,53 @@ build/
 next-env.d.ts
 *.tsbuildinfo
 
-# Environment variables and secrets
+# ================= ENVIRONMENT VARIABLES =================
+
 .env
 .env.*
 !.env.example
+
+# ================= SENSITIVE INFORMATION =================
+
 application-local.properties
+application-local.yml
+application-local.yaml
+application-secrets.properties
+application-secrets.yml
+application-secrets.yaml
+
 *.pem
 *.key
+*.p12
+*.jks
+*.keystore
 
-# IDE
+secrets/
+
+# ================= IDE =================
+
 .vscode/
 .idea/
 *.iml
+*.iws
+*.ipr
 
-# Operating system
+# ================= OPERATING SYSTEM =================
+
 .DS_Store
 Thumbs.db
+Desktop.ini
 
-# Testing
+# ================= TESTING =================
+
 coverage/
 
-# Deployment
+# ================= DEPLOYMENT =================
+
 .vercel/
+
+# ================= TEMPORARY FILES =================
+
+*.tmp
+*.bak
+*.swp

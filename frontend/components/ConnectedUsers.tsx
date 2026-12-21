@@ -143,7 +143,7 @@ export default function ConnectedUsers({ role }: Props) {
 
         <p className="text-slate-400 mt-3">
           {isStudent
-            ? "View your connected mentors."
+            ? "View your connected mentors and book mentoring sessions."
             : "View your connected students."}
         </p>
 
@@ -280,6 +280,19 @@ export default function ConnectedUsers({ role }: Props) {
                       </p>
 
                     </div>
+
+                    {/* Book Session Button */}
+
+                    {isStudent && (
+
+                      <Link
+                        href={`/student/sessions/book?mentorId=${connection.mentorId}`}
+                        className="block w-full mt-5 bg-indigo-600 hover:bg-indigo-700 text-center px-5 py-3 rounded-xl font-semibold transition"
+                      >
+                        Book Session
+                      </Link>
+
+                    )}
 
                   </div>
 

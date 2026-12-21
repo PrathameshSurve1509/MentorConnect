@@ -1,0 +1,15 @@
+target/
+.git/
+.idea/
+.vscode/
+.env
+.env.*
+*.log
+*.bak
+*.pem
+*.key
+*.p12
+*.jks
+secrets/
+**/application-local.*
+**/application-secrets.*
